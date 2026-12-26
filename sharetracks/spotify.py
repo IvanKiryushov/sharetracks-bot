@@ -195,7 +195,7 @@ class Spotify:
                 offset=offset,
                 additional_types="track,episode",
                 fields="next,items(added_at,added_by.id,"
-                "item(uri,name,artists(name),show(name),external_urls.spotify))",
+                "item(uri,name,artists(name),album.images,images,show(name,images),external_urls.spotify))",
             )
             items += page["items"]
             offset += 100

@@ -40,17 +40,28 @@ class Telegram:
             )
         return data["result"]
 
-    async def send(self, chat_id: int, text: str, markup: dict | None = None) -> int:
+    async def send(
+        self, chat_id: int, text: str, markup: dict | None = None, photo: str | None = None
+    ) -> dict:
+        """Send a message. Telegram downloads the photo from its URL by itself."""
         extra = {"reply_markup": markup} if markup else {}
-        result = await self.call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
-                                 link_preview_options={"is_disabled": True}, **extra)
-        return result["message_id"]
+        if photo:
+            return await self.call(
+                "sendPhoto", chat_id=chat_id, photo=photo, caption=text, parse_mode="HTML", **extra
+            )
+        return await self.call(
+            "sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
+            link_preview_options={"is_disabled": True}, **extra,
+        )
 
-    async def edit(self, chat_id: int, message_id: int, text: str, markup: dict | None = None) -> None:
+    async def edit(
+        self, chat_id: int, message_id: int, text: str, markup: dict | None = None, photo: bool = False
+    ) -> None:
         extra = {"reply_markup": markup} if markup else {}
+        extra["caption" if photo else "text"] = text
         await self.call(
-            "editMessageText",
-            chat_id=chat_id, message_id=message_id, text=text, parse_mode="HTML", **extra,
+            "editMessageCaption" if photo else "editMessageText",
+            chat_id=chat_id, message_id=message_id, parse_mode="HTML", **extra,
         )
 
     async def messages(self) -> AsyncIterator[dict]:

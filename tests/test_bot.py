@@ -25,6 +25,8 @@ def entry(n, by, added_at=None):
             "uri": f"spotify:track:{n}",
             "name": f"Song <{n}>",
             "artists": [{"name": "A & B"}],
+            "album": {"images": [{"url": f"https://i.scdn.co/{n}-s", "width": 64},
+                                 {"url": f"https://i.scdn.co/{n}", "width": 640}]},
             "external_urls": {"spotify": f"https://open.spotify.com/track/{n}"},
         },
     }
@@ -40,6 +42,7 @@ class World:
         self.token_error = self.api_status = self.me_status = None
         self.reject_access = set()
         self.blocked = set()
+        self.bad_cover = False
         self.refreshes = 0
         self.offsets, self.updates = [], []
 
@@ -91,8 +94,12 @@ class World:
             if int(form["chat_id"]) in self.blocked:
                 return web.json_response(
                     {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked"}, status=403)
-            (self.sent if method == "sendMessage" else self.edits).append(form)
-            result = {"message_id": len(self.sent), "date": 1, "chat": {"id": 1, "type": "private"}}
+            if method == "sendPhoto" and self.bad_cover:
+                return web.json_response(
+                    {"ok": False, "error_code": 400, "description": "failed to get HTTP URL content"}, status=400)
+            form["method"], form["text"] = method, form.get("text") or form["caption"]
+            (self.sent if method.startswith("send") else self.edits).append(form)
+            result = {"message_id": len(self.sent)} | ({"photo": []} if method == "sendPhoto" else {})
         return web.json_response({"ok": True, "result": result})
 
     def to(self, who):
@@ -204,6 +211,41 @@ async def test_later_like_edits_both_cards(env):
     await env.feed.tick()
     await env.feed.tick()
     assert len(env.edits) == 2 and all("✅" in e["text"] for e in env.edits)
+
+
+async def test_cover_card_is_edited_by_caption(env):
+    await both(env)
+    env.add(entry(2, "bob_sp"))
+    await env.feed.tick()
+    assert env.sent[0]["method"] == "sendPhoto" and env.sent[0]["photo"] == "https://i.scdn.co/2"
+    assert env.sent[0]["reply_markup"]
+    env.likes["ann_sp"].add("spotify:track:2")
+    await env.feed.tick()
+    assert {e["method"] for e in env.edits} == {"editMessageCaption"}
+
+
+async def test_unusable_cover_falls_back_to_text(env):
+    await both(env)
+    env.bad_cover = True
+    env.add(entry(2, "bob_sp"))
+    await env.feed.tick()
+    env.likes["ann_sp"].add("spotify:track:2")
+    await env.feed.tick()
+    assert [m["method"] for m in env.sent] == ["sendMessage"] * 2
+    assert {e["method"] for e in env.edits} == {"editMessageText"}
+
+
+def test_old_database_is_upgraded(tmp_path):
+    path = str(tmp_path / "a.db")
+    db = DB(path)
+    db.conn.executescript("ALTER TABLE tracks DROP COLUMN cover; ALTER TABLE cards DROP COLUMN photo;")
+    db.run("INSERT INTO people (tg_id, name) VALUES (1, 'Ann')")
+    db.run("INSERT INTO tracks VALUES ('k', 'u', 't', 'a', NULL, NULL, 1)")
+    db.run("INSERT INTO cards (track_key, tg_id, message_id) VALUES ('k', 1, 5)")
+    db.conn.close()
+    upgraded = DB(path)
+    assert upgraded.one("SELECT photo FROM cards")["photo"] == 0
+    assert upgraded.one("SELECT cover FROM tracks")["cover"] is None
 
 
 async def test_reminder_once_and_never_to_the_adder(env):

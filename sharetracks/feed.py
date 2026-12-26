@@ -20,6 +20,13 @@ def url_button(text: str, url: str) -> dict:
     return {"inline_keyboard": [[{"text": text, "url": url}]]}
 
 
+def cover_url(item: dict) -> str | None:
+    """The largest cover: album art for a track, episode or show art for a podcast."""
+    show = item.get("show") or {}
+    images = (item.get("album") or {}).get("images") or item.get("images") or show.get("images")
+    return max(images, key=lambda i: i.get("width") or 0).get("url") if images else None
+
+
 class Feed:
     def __init__(self, cfg: Config, db: DB, tg: Telegram, spotify: Spotify):
         self.cfg, self.db, self.tg, self.spotify = cfg, db, tg, spotify
@@ -91,7 +98,8 @@ class Feed:
                 artists = ", ".join(a["name"] for a in item.get("artists") or [] if a.get("name"))
                 added_by = (entry.get("added_by") or {}).get("id")
                 conn.execute(
-                    "INSERT INTO tracks VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO tracks (key, uri, title, artists, url, added_by, seen_at, cover) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         key,
                         item["uri"],
@@ -101,6 +109,7 @@ class Feed:
                         # Do not keep account ids of people who have not connected.
                         added_by if added_by in members else None,
                         now,
+                        cover_url(item),
                     ),
                 )
                 conn.execute(
@@ -172,18 +181,19 @@ class Feed:
 
     async def send_cards(self) -> None:
         for c in self.db.all(
-            "SELECT c.*, t.url FROM cards c JOIN tracks t ON t.key = c.track_key "
+            "SELECT c.*, t.url, t.cover FROM cards c JOIN tracks t ON t.key = c.track_key "
             "JOIN people p ON p.tg_id = c.tg_id "
             "WHERE c.message_id IS NULL AND p.active = 1 ORDER BY t.rowid"
         ):
             text = self.render(c["track_key"])
             markup = url_button("Слушать в Spotify", c["url"]) if c["url"] else None
-            message_id = await self.say(c["tg_id"], text, markup)
-            if message_id:
+            message = await self.say(c["tg_id"], text, markup, c["cover"])
+            if message:
                 self.db.run(
-                    "UPDATE cards SET message_id = ?, sent_at = ?, text = ? "
+                    "UPDATE cards SET message_id = ?, sent_at = ?, text = ?, photo = ? "
                     "WHERE track_key = ? AND tg_id = ?",
-                    message_id, time.time(), text, c["track_key"], c["tg_id"],
+                    message["message_id"], time.time(), text, "photo" in message,
+                    c["track_key"], c["tg_id"],
                 )
 
     async def refresh_cards(self) -> None:
@@ -201,6 +211,7 @@ class Feed:
                 await self.tg.edit(
                     c["tg_id"], c["message_id"], text,
                     url_button("Слушать в Spotify", c["url"]) if c["url"] else None,
+                    photo=bool(c["photo"]),
                 )
             except TelegramError as e:
                 log.warning("Карточка не обновлена: %s", e)
@@ -244,10 +255,14 @@ class Feed:
     async def ask_relogin(self, tg_id: int) -> None:
         await self.say(tg_id, "Вход в Spotify истёк или был отозван. Отправьте /link, чтобы войти снова.")
 
-    async def say(self, tg_id: int, text: str, markup=None) -> int | None:
+    async def say(self, tg_id: int, text: str, markup=None, photo: str | None = None) -> dict | None:
         try:
-            return await self.tg.send(tg_id, text, markup)
+            return await self.tg.send(tg_id, text, markup, photo)
         except TelegramError as e:
+            if photo and e.code == 400:
+                # Telegram could not use the cover: the track matters more than the picture.
+                log.warning("Карточка без обложки: %s", e)
+                return await self.say(tg_id, text, markup)
             log.warning("Сообщение для %s не отправлено: %s", tg_id, e)
             if e.code == 403:
                 # Blocked the bot. /start brings the person back.
