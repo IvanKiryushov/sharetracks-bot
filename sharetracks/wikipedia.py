@@ -1,0 +1,91 @@
+"""Finds the Wikipedia article about a track, or about its artist."""
+import logging
+import re
+from dataclasses import dataclass
+
+import aiohttp
+
+log = logging.getLogger(__name__)
+
+API = "https://{lang}.wikipedia.org/w/api.php"
+HEADERS = {"User-Agent": "ShareTracksBot/1.0 (private Telegram bot, a few requests a day)"}
+MAX_ARTICLE = 12000
+# Words that show an article is about music and not about a namesake.
+MUSIC = re.compile(
+    r"\b(song|single|track|album|instrumental|band|singer|rapper|musician|composer|producer|dj|duo|"
+    r"музык|певец|певиц|рэпер|композитор|групп|песн|сингл|альбом|продюсер|диджей|дуэт)", re.I
+)
+
+
+@dataclass(frozen=True)
+class Article:
+    title: str
+    url: str
+    text: str
+    about_track: bool
+
+
+def simple(name: str) -> str:
+    """Lower case letters and digits only, so that punctuation does not matter."""
+    return " ".join(re.findall(r"\w+", name.lower().replace("ё", "е")))
+
+
+def track_name(title: str) -> str:
+    """Drop "(feat. X)", "[Live]" and " - Remastered 2011", which articles do not have."""
+    return re.sub(r"\s*[(\[].*?[)\]]|\s+-\s.*$", "", title).strip() or title
+
+
+def pick(pages: list[dict], artist: str, title: str) -> tuple[dict, bool] | None:
+    """Choose a page only when it clearly matches. Returns the page and whether it is about the track."""
+    main_artist = simple(artist)
+    named = [(simple(re.sub(r"\s*\([^)]*\)$", "", p["title"])), p) for p in pages if p.get("extract")]
+    for name, page in named:
+        # The intro must name the artist, because many songs share a title.
+        if name == simple(title) and name != main_artist and MUSIC.search(page["extract"]) and (
+            f" {main_artist} " in f" {simple(page['extract'])} "
+        ):
+            return page, True
+    for name, page in named:
+        if name == main_artist and MUSIC.search(page["extract"]):
+            return page, False
+    return None
+
+
+class Wikipedia:
+    def __init__(self, http: aiohttp.ClientSession, api: str = API):
+        self.http, self.api = http, api
+
+    async def find(self, artists: str, title: str) -> Article | None:
+        """The article about the track in Russian or English, else the one about the artist."""
+        artist, title = artists.split(", ")[0], track_name(title)
+        if not simple(artist) or not simple(title):
+            return None
+        about_artist = None
+        for lang in ("ru", "en"):
+            for search in (f"{title} {artist}", artist):
+                found = pick(await self._search(lang, search), artist, title)
+                if found and found[1]:
+                    return await self._article(lang, *found)
+                about_artist = about_artist or (found and (lang, *found))
+                if found:
+                    break
+        return await self._article(*about_artist) if about_artist else None
+
+    async def _search(self, lang: str, text: str) -> list[dict]:
+        data = await self._get(
+            lang, generator="search", gsrsearch=text, gsrlimit=5, prop="extracts|info",
+            exintro=1, explaintext=1, exlimit=5, inprop="url",
+        )
+        pages = data.get("query", {}).get("pages", [])
+        return sorted(pages, key=lambda p: p.get("index", 0))
+
+    async def _article(self, lang: str, page: dict, about_track: bool) -> Article:
+        data = await self._get(lang, pageids=page["pageid"], prop="extracts", explaintext=1)
+        text = data["query"]["pages"][0].get("extract") or page["extract"]
+        return Article(page["title"], page["fullurl"], text[:MAX_ARTICLE], about_track)
+
+    async def _get(self, lang: str, **params) -> dict:
+        params |= {"action": "query", "format": "json", "formatversion": 2}
+        async with self.http.get(self.api.format(lang=lang), params=params, headers=HEADERS) as resp:
+            resp.raise_for_status()
+            return await resp.json()

@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from .bot import COMMANDS, Commands, build_web
 from .config import Config
 from .db import DB
-from .describe import Describer
+from .describe import make_describer
 from .feed import Feed
 from .spotify import Spotify
 from .telegram import Telegram, TelegramError
@@ -26,7 +26,7 @@ async def main() -> None:
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
         tg = Telegram(cfg.telegram_token, http)
         spotify = Spotify(cfg, db, http)
-        feed = Feed(cfg, db, tg, spotify, Describer(cfg, http) if cfg.descriptions else None)
+        feed = Feed(cfg, db, tg, spotify, make_describer(cfg, http))
         commands = Commands(cfg, db, tg, spotify, feed)
         try:
             tg.username = (await tg.call("getMe"))["username"]
