@@ -99,9 +99,10 @@ class Wikipedia:
         params |= {"action": "query", "format": "json", "formatversion": 2}
         for last_try in (False, True):
             async with self.http.get(self.api.format(lang=lang), params=params, headers=HEADERS) as resp:
-                wait = resp.headers.get("Retry-After", "")
+                after = resp.headers.get("Retry-After", "")
+                wait = int(after) if after.isdigit() else 15
                 # Wikipedia limits bursts and says how long to wait, usually less than a minute.
-                if last_try or resp.status != 429 or not wait.isdigit() or int(wait) > MAX_WAIT:
+                if last_try or resp.status != 429 or wait > MAX_WAIT:
                     resp.raise_for_status()
                     return await resp.json()
-            await asyncio.sleep(int(wait) + 1)
+            await asyncio.sleep(wait + 1)

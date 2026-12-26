@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestServer
 from sharetracks.bot import Commands, build_web
 from sharetracks.config import Config, playlist_id
 from sharetracks.db import DB
-from sharetracks.describe import DescribeError
+from sharetracks.describe import Busy, DescribeError
 from sharetracks.feed import Feed
 from sharetracks.spotify import Spotify
 from sharetracks.telegram import Telegram, TelegramError
@@ -229,7 +229,7 @@ class FakeDescriber:
     def __init__(self, *answers):
         self.answers, self.asked = list(answers), []
 
-    async def describe(self, artist, title):
+    async def describe(self, artist, title, patient=False):
         self.asked.append((artist, title))
         answer = self.answers.pop(0) if self.answers else ""
         if isinstance(answer, Exception):
@@ -247,6 +247,21 @@ async def test_description_failure_does_not_delay_the_card(env):
     await env.feed.tick()
     assert len(env.edits) == 2 and "💡 Факт" in env.edits[0]["text"]
     assert env.feed.describer.asked == [("A & B", "Song <2>")] * 2
+
+
+async def test_outage_is_retried_longer_than_a_bad_answer(env):
+    await both(env)
+    env.add(entry(2, "bob_sp"))
+    env.feed.describer = FakeDescriber(*[Busy("503")] * 30)
+    for _ in range(30):
+        await env.feed.tick()
+    assert len(env.feed.describer.asked) == 24
+    assert env.db.get_meta("described").endswith(" 0")
+    env.db.run("UPDATE tracks SET describe_tries = 0")
+    env.feed.describer = FakeDescriber(*[DescribeError("SAFETY")] * 30)
+    for _ in range(30):
+        await env.feed.tick()
+    assert len(env.feed.describer.asked) == 3
 
 
 async def test_daily_description_limit(env):

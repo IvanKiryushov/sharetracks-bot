@@ -6,6 +6,7 @@ searches the web itself. Only the
 artist and title leave the bot: nothing about the people, their likes or the playlist.
 The APIs are called over plain HTTP because an SDK needs more memory than the whole bot.
 """
+import asyncio
 import json
 import logging
 from html import escape
@@ -20,6 +21,7 @@ from .wikipedia import Wikipedia
 log = logging.getLogger(__name__)
 
 NOTHING = "НЕТ ДАННЫХ"
+RETRY_PAUSE = 8  # Seconds before asking an overloaded service again.
 MAX_CHARS = 350  # The prompts ask for 250. Longer text is cut at a sentence.
 SYSTEM = f"""Ты пишешь короткие подписи к музыкальным трекам для чата двух друзей.
 
@@ -72,7 +74,11 @@ GEMINI_REPLY = {
 
 
 class DescribeError(Exception):
-    """A temporary failure: worth trying again later."""
+    """No usable answer. The request may have been paid for."""
+
+
+class Busy(DescribeError):
+    """A service is overloaded or unreachable, and nothing was paid for."""
 
 
 class Describer:
@@ -84,17 +90,24 @@ class Describer:
         self.cfg, self.http = cfg, http
         self.api = api or self.api
 
-    async def describe(self, artist: str, title: str) -> str:
-        """Return ready HTML, or "" when there is nothing reliable to say."""
+    async def describe(self, artist: str, title: str, patient: bool = False) -> str:
+        """Return ready HTML, or "" when there is nothing reliable to say.
+
+        When patient, raise Busy instead of writing without sources that are only temporarily down.
+        """
         raise NotImplementedError
 
     async def _post(self, path: str, headers: dict, body: dict, timeout: float = 120) -> dict:
-        async with self.http.post(
-            self.api + path, json=body, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)
-        ) as resp:
-            if resp.status != 200:
-                raise DescribeError(f"ИИ-сервис ответил {resp.status}: {(await resp.text())[:300]}")
-            return await resp.json()
+        limit = aiohttp.ClientTimeout(total=timeout)
+        for last_try in (False, True):
+            async with self.http.post(self.api + path, json=body, headers=headers, timeout=limit) as resp:
+                if resp.status == 200:
+                    return await resp.json()
+                busy = resp.status == 429 or resp.status >= 500
+                if last_try or not busy:
+                    error = f"ИИ-сервис ответил {resp.status}: {(await resp.text())[:300]}"
+                    raise Busy(error) if busy else DescribeError(error)
+            await asyncio.sleep(RETRY_PAUSE)
 
 
 class Gemini(Describer):
@@ -105,24 +118,28 @@ class Gemini(Describer):
         self.wikipedia = (wikipedia or Wikipedia(http)) if cfg.wikipedia else None
         self.web = (web or WebSearch(http, cfg.tavily_key)) if cfg.tavily_key else None
 
-    async def _sources(self, artist: str, title: str) -> list[tuple[str, str, dict]]:
-        """What the bot found: site name, address and the data for the model."""
-        sources = []
+    async def _sources(self, artist: str, title: str) -> tuple[list[tuple[str, str, dict]], bool]:
+        """What the bot found (site name, address, data for the model) and whether a search failed."""
+        sources, failed = [], False
         try:
             if self.wikipedia and (article := await self.wikipedia.find(artist, title)):
                 about = "трек или одноимённый альбом" if article.about_track else "исполнитель"
                 sources.append(("Википедия", article.url, {"о_чём": about, "текст": article.text}))
         except (aiohttp.ClientError, TimeoutError) as e:
-            log.warning("Википедия недоступна: %r", e)
+            log.warning("Википедия недоступна: %s", reason(e))
+            failed = True
         try:
             for page in await self.web.find(artist, title) if self.web else []:
                 sources.append((page.site, page.url, {"заголовок": page.title, "текст": page.text}))
         except (aiohttp.ClientError, TimeoutError) as e:
-            log.warning("Поиск в интернете недоступен: %r", e)
-        return sources
+            log.warning("Поиск в интернете недоступен: %s", reason(e))
+            failed = True
+        return sources, failed
 
-    async def describe(self, artist: str, title: str) -> str:
-        sources = await self._sources(artist, title)
+    async def describe(self, artist: str, title: str, patient: bool = False) -> str:
+        sources, failed = await self._sources(artist, title)
+        if failed and not sources and patient:
+            raise Busy("источники временно недоступны")
         data = {
             "исполнитель": artist,
             "название": title,
@@ -177,7 +194,7 @@ class Gemini(Describer):
 class Claude(Describer):
     api = "https://api.anthropic.com"
 
-    async def describe(self, artist: str, title: str) -> str:
+    async def describe(self, artist: str, title: str, patient: bool = False) -> str:
         track = json.dumps({"исполнитель": artist, "название": title}, ensure_ascii=False)
         messages = [{"role": "user", "content": track}]
         content: list[dict] = []
@@ -223,6 +240,11 @@ def make_describer(cfg: Config, http: aiohttp.ClientSession) -> Describer | None
     if not cfg.descriptions:
         return None
     return {"gemini": Gemini, "claude": Claude}[cfg.describe_provider](cfg, http)
+
+
+def reason(e: Exception) -> str:
+    """A short text for the log. The full error holds response headers with cookies and addresses."""
+    return f"ответ {e.status}" if isinstance(e, aiohttp.ClientResponseError) else type(e).__name__
 
 
 def tidy(text: str) -> str:

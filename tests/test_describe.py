@@ -7,9 +7,14 @@ import aiohttp
 from aiohttp.test_utils import TestServer
 
 from sharetracks.config import Config
-from sharetracks.describe import MAX_CHARS, Claude, DescribeError, Gemini, compose, make_describer
+from sharetracks.describe import MAX_CHARS, Busy, Claude, DescribeError, Gemini, compose, make_describer
 from sharetracks.websearch import WebSearch
 from sharetracks.wikipedia import Wikipedia, pick, track_name
+
+@pytest.fixture(autouse=True)
+def no_pause(monkeypatch):
+    monkeypatch.setattr("sharetracks.describe.RETRY_PAUSE", 0)
+
 
 RESULT = {"type": "web_search_tool_result", "tool_use_id": "s", "content": []}
 
@@ -60,9 +65,9 @@ async def test_paused_search_is_continued(claude):
 
 async def test_refusal_gives_no_description_and_error_is_temporary(claude):
     describer, _, replies = claude
-    replies += [reply(stop="refusal"), 529]
+    replies += [reply(stop="refusal"), 529, 529]
     assert await describer.describe("A", "B") == ""
-    with pytest.raises(DescribeError):
+    with pytest.raises(Busy):
         await describer.describe("A", "B")
 
 
@@ -162,6 +167,8 @@ async def test_gemini_reads_wikipedia_and_the_web(gemini):
 async def test_gemini_writes_even_when_no_source_is_available(gemini):
     describer, seen, replies, wiki = gemini
     wiki["ru"] = wiki["web"] = "down"
+    with pytest.raises(Busy):
+        await describer.describe("Nujabes", "Song", patient=True)
     replies.append(answer("Разбор стиля."))
     assert await describer.describe("Nujabes", "Song") == "💡 Разбор стиля.\n*AI"
     assert sent(seen[0])["источники"] == []

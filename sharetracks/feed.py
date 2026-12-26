@@ -9,7 +9,7 @@ import aiohttp
 
 from .config import Config
 from .db import DB
-from .describe import DescribeError, Describer
+from .describe import Busy, DescribeError, Describer
 from .spotify import LoginExpired, Paused, Spotify, SpotifyError
 from .telegram import Telegram, TelegramError
 
@@ -162,8 +162,8 @@ class Feed:
         if not self.describer:
             return
         for t in self.db.all(
-            "SELECT * FROM tracks WHERE description IS NULL AND describe_tries < 3 "
-            "AND seen_at > ? AND uri LIKE 'spotify:track:%' ORDER BY rowid",
+            "SELECT * FROM tracks WHERE description IS NULL AND describe_tries < 24 "
+            "AND seen_at > ? AND uri LIKE 'spotify:track:%' ORDER BY describe_tries, rowid",
             time.time() - 86400,
         ):
             # The daily limit counts attempts, because a failed one may cost money too.
@@ -175,9 +175,18 @@ class Feed:
             self.db.set_meta("described", f"{today} {count + 1}")
             self.db.run("UPDATE tracks SET describe_tries = describe_tries + 1 WHERE key = ?", t["key"])
             try:
-                text = await self.describer.describe(t["artists"], t["title"])
-            except (DescribeError, *NETWORK_ERRORS) as e:
-                log.warning("Описание не получено: %r", e)
+                text = await self.describer.describe(
+                    t["artists"], t["title"], patient=t["describe_tries"] < 3
+                )
+            except (Busy, *NETWORK_ERRORS) as e:
+                # An outage costs nothing: keep trying for about two hours.
+                log.warning("Описание отложено: %s", e if isinstance(e, Busy) else type(e).__name__)
+                self.db.set_meta("described", f"{today} {count}")
+                return
+            except DescribeError as e:
+                log.warning("Описание не получено: %s", e)
+                # A bad answer is paid for, so it gets three tries and not twenty-four.
+                self.db.run("UPDATE tracks SET describe_tries = describe_tries + 7 WHERE key = ?", t["key"])
                 return
             except Exception:
                 log.exception("Описание не получено")
