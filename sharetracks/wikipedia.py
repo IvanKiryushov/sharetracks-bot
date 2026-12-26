@@ -1,4 +1,5 @@
 """Finds the Wikipedia article about a track, or about its artist."""
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ log = logging.getLogger(__name__)
 API = "https://{lang}.wikipedia.org/w/api.php"
 HEADERS = {"User-Agent": "ShareTracksBot/1.0 (private Telegram bot, a few requests a day)"}
 MAX_ARTICLE = 12000
+MAX_WAIT = 60
 # Words that show an article is about music and not about a namesake.
 MUSIC = re.compile(
     r"\b(song|single|track|album|instrumental|band|singer|rapper|musician|composer|producer|dj|duo|"
@@ -95,6 +97,11 @@ class Wikipedia:
 
     async def _get(self, lang: str, **params) -> dict:
         params |= {"action": "query", "format": "json", "formatversion": 2}
-        async with self.http.get(self.api.format(lang=lang), params=params, headers=HEADERS) as resp:
-            resp.raise_for_status()
-            return await resp.json()
+        for last_try in (False, True):
+            async with self.http.get(self.api.format(lang=lang), params=params, headers=HEADERS) as resp:
+                wait = resp.headers.get("Retry-After", "")
+                # Wikipedia limits bursts and says how long to wait, usually less than a minute.
+                if last_try or resp.status != 429 or not wait.isdigit() or int(wait) > MAX_WAIT:
+                    resp.raise_for_status()
+                    return await resp.json()
+            await asyncio.sleep(int(wait) + 1)

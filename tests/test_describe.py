@@ -106,6 +106,8 @@ async def gemini():
 
     async def search(r):
         pages = wiki.get(r.match_info["lang"], [])
+        if wiki.pop("busy", None):
+            return web.Response(status=429, headers={"Retry-After": "0"})
         if pages == "down":
             return web.Response(status=503)
         if "pageids" in r.query:
@@ -163,6 +165,13 @@ async def test_gemini_writes_even_when_no_source_is_available(gemini):
     replies.append(answer("Разбор стиля."))
     assert await describer.describe("Nujabes", "Song") == "💡 Разбор стиля.\n*AI"
     assert sent(seen[0])["источники"] == []
+
+
+async def test_busy_wikipedia_is_asked_again(gemini):
+    describer, seen, replies, wiki = gemini
+    wiki["ru"], wiki["busy"] = [page("Nujabes", "Nujabes — японский продюсер.")], True
+    replies.append(answer("Факт.", 1))
+    assert "Википедия" in await describer.describe("Nujabes", "Song")
 
 
 async def test_wrong_gemini_answers_are_retried(gemini):
