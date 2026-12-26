@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 REQUIRED = ("TELEGRAM_BOT_TOKEN", "SPOTIFY_CLIENT_ID", "SPOTIFY_PLAYLIST")
+PROVIDER_KEYS = {"claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 
 
 def playlist_id(value: str) -> str:
@@ -27,9 +28,12 @@ class Config:
     remind_after_hours: float = 48
     # Likes are checked for this long after a track is posted.
     watch_days: int = 14
-    # Track descriptions use the paid Claude API, so they are off by default.
+    # Track descriptions use a paid API, so they are off by default.
     descriptions: bool = False
+    describe_provider: str = "claude"
     anthropic_key: str = ""
+    openai_key: str = ""
+    openai_model: str = "gpt-6-luna"
     describe_model: str = "claude-opus-5-6"
     describe_per_day: int = 5
 
@@ -48,9 +52,12 @@ class Config:
             raise SystemExit("Заполните в файле .env: " + ", ".join(missing))
 
         descriptions = os.getenv("DESCRIPTIONS", "").strip().lower() == "on"
-        anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-        if descriptions and not anthropic_key:
-            raise SystemExit("Для DESCRIPTIONS=on заполните ANTHROPIC_API_KEY в файле .env")
+        provider = (os.getenv("DESCRIBE_PROVIDER") or cls.describe_provider).strip().lower()
+        if provider not in PROVIDER_KEYS:
+            raise SystemExit("DESCRIBE_PROVIDER в файле .env должен быть claude или openai")
+        keys = {name: os.getenv(name, "").strip() for name in PROVIDER_KEYS.values()}
+        if descriptions and not keys[PROVIDER_KEYS[provider]]:
+            raise SystemExit(f"Для DESCRIPTIONS=on заполните {PROVIDER_KEYS[provider]} в файле .env")
 
         def get(name: str, default):
             return type(default)(os.getenv(name) or default)
@@ -66,7 +73,10 @@ class Config:
             poll_seconds=max(60, get("POLL_SECONDS", cls.poll_seconds)),
             remind_after_hours=float(get("REMIND_AFTER_HOURS", cls.remind_after_hours)),
             descriptions=descriptions,
-            anthropic_key=anthropic_key,
+            describe_provider=provider,
+            anthropic_key=keys["ANTHROPIC_API_KEY"],
+            openai_key=keys["OPENAI_API_KEY"],
+            openai_model=get("OPENAI_MODEL", cls.openai_model),
             describe_model=get("DESCRIBE_MODEL", cls.describe_model),
             describe_per_day=get("DESCRIBE_PER_DAY", cls.describe_per_day),
         )

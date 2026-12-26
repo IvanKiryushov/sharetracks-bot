@@ -44,7 +44,8 @@ CONNECTED = "Готово, Spotify подключён. Новые треки б�
 
 PRIVACY_AI = """
 
-<b>Описания треков:</b> исполнитель и название нового трека передаются ИИ-сервису Claude компании Anthropic, он ищет факты в интернете. Данные об участниках, лайках и плейлисте туда не попадают. ИИ может ошибаться."""
+<b>Описания треков:</b> исполнитель и название нового трека передаются ИИ-сервису {service}, он ищет факты в интернете. Данные об участниках, лайках и плейлисте туда не попадают. ИИ может ошибаться."""
+AI_SERVICES = {"claude": "Claude компании Anthropic", "openai": "компании OpenAI"}
 
 
 class Commands:
@@ -115,7 +116,9 @@ class Commands:
             await self.feed.say(p["tg_id"], text, url_button("Слушать в Яндекс Музыке", url), preview=url)
 
     def privacy(self) -> str:
-        return PRIVACY + (PRIVACY_AI if self.cfg.descriptions else "")
+        if not self.cfg.descriptions:
+            return PRIVACY
+        return PRIVACY + PRIVACY_AI.format(service=AI_SERVICES[self.cfg.describe_provider])
 
     def invite_code(self) -> str:
         code = self.db.get_meta("invite")
