@@ -288,9 +288,11 @@ class Feed:
     async def ask_relogin(self, tg_id: int) -> None:
         await self.say(tg_id, "Вход в Spotify истёк или был отозван. Отправьте /link, чтобы войти снова.")
 
-    async def say(self, tg_id: int, text: str, markup=None, photo: str | None = None) -> dict | None:
+    async def say(
+        self, tg_id: int, text: str, markup=None, photo: str | None = None, preview: str | None = None
+    ) -> dict | None:
         try:
-            return await self.tg.send(tg_id, text, markup, photo)
+            return await self.tg.send(tg_id, text, markup, photo, preview)
         except TelegramError as e:
             if photo and e.code == 400:
                 # Telegram could not use the cover: the track matters more than the picture.

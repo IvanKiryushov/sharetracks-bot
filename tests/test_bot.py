@@ -407,3 +407,44 @@ def test_playlist_link_formats(value):
 def test_bad_playlist_link():
     with pytest.raises(SystemExit):
         playlist_id("https://open.spotify.com/track/0123456789abcdefABCDEF")
+
+
+@pytest.mark.parametrize("sent, path", [
+    ("Слушай https://music.yandex.ru/album/5307396/track/38633706?utm_source=x&ref_id=y", "album/5307396/track/38633706"),
+    ("https://music.yandex.com/track/38633706", "track/38633706"),
+    ("https://music.yandex.ru/track/38633706.", "track/38633706"),
+])
+async def test_yandex_track_link_goes_to_everyone(env, sent, path):
+    await join(env, ANN)
+    await join(env, BOB)
+    env.db.run("UPDATE people SET name = '<Ann>' WHERE tg_id = ?", ANN)
+    env.sent.clear()
+    await env.say(ANN, sent)
+    assert [m["chat_id"] for m in env.sent] == [ANN, BOB]
+    url = f"https://music.yandex.ru/{path}"
+    for m in env.sent:
+        assert url in m["text"] and "&lt;Ann&gt;" in m["text"] and "utm" not in m["text"]
+        assert m["link_preview_options"]["url"] == url
+        assert m["reply_markup"]["inline_keyboard"][0][0]["url"] == url
+    assert not env.db.all("SELECT * FROM tracks")
+
+
+@pytest.mark.parametrize("sent", [
+    "https://music.yandex.ru/album/5307396",
+    "https://music.yandex.ru/users/a/playlists/3",
+    "https://music.yandex.ru/track/12abc",
+])
+async def test_other_yandex_links_are_explained_to_the_sender_only(env, sent):
+    await join(env, ANN)
+    await join(env, BOB)
+    env.sent.clear()
+    await env.say(ANN, sent)
+    assert [m["chat_id"] for m in env.sent] == [ANN]
+    assert "не на трек" in env.to(ANN)[0]
+
+
+async def test_stranger_cannot_share_yandex_track(env):
+    await join(env, ANN)
+    env.sent.clear()
+    await env.say(9, "https://music.yandex.ru/track/1")
+    assert not env.sent
