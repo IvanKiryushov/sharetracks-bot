@@ -174,6 +174,15 @@ async def test_busy_wikipedia_is_asked_again(gemini):
     assert "Википедия" in await describer.describe("Nujabes", "Song")
 
 
+async def test_ignored_sources_are_asked_about_once_more(gemini):
+    describer, seen, replies, wiki = gemini
+    wiki["ru"] = [page("Nujabes", "Nujabes — японский продюсер.")]
+    replies += [answer("Догадка."), answer("Факт.", 1), answer("Догадка."), answer("Стиль.")]
+    assert "Факт." in await describer.describe("Nujabes", "Song")
+    assert await describer.describe("Nujabes", "Song") == "💡 Стиль.\n*AI"
+    assert len(seen) == 4
+
+
 async def test_wrong_gemini_answers_are_retried(gemini):
     describer, _, replies, _ = gemini
     broken = answer("Факт.")
