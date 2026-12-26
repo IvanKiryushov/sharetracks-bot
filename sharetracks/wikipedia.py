@@ -15,6 +15,8 @@ MUSIC = re.compile(
     r"\b(song|single|track|album|instrumental|band|singer|rapper|musician|composer|producer|dj|duo|"
     r"музык|певец|певиц|рэпер|композитор|групп|песн|сингл|альбом|продюсер|диджей|дуэт)", re.I
 )
+RELEASE = re.compile(r"\b(album|ep|альбом)", re.I)
+WORK = re.compile(r"\b(album|ep|song|single|film|альбом|песн|сингл|фильм)", re.I)
 
 
 @dataclass(frozen=True)
@@ -38,16 +40,22 @@ def track_name(title: str) -> str:
 def pick(pages: list[dict], artist: str, title: str) -> tuple[dict, bool] | None:
     """Choose a page only when it clearly matches. Returns the page and whether it is about the track."""
     main_artist = simple(artist)
-    named = [(simple(re.sub(r"\s*\([^)]*\)$", "", p["title"])), p) for p in pages if p.get("extract")]
-    for name, page in named:
+    tracks, artists = [], []
+    for page in pages:
+        intro = page.get("extract") or ""
+        if "disambiguation" in page.get("pageprops", {}) or not MUSIC.search(intro[:400]):
+            continue
+        # "Teardrop (song)" is the name and a note that tells namesakes apart.
+        name, note = re.fullmatch(r"(.*?)(?:\s*\(([^)]*)\))?", page["title"]).groups()
         # The intro must name the artist, because many songs share a title.
-        if name == simple(title) and name != main_artist and MUSIC.search(page["extract"]) and (
-            f" {main_artist} " in f" {simple(page['extract'])} "
-        ):
-            return page, True
-    for name, page in named:
-        if name == main_artist and MUSIC.search(page["extract"]):
-            return page, False
+        if simple(name) == simple(title) != main_artist and f" {main_artist} " in f" {simple(intro)} ":
+            tracks.append((bool(RELEASE.search(note or "")), page))
+        elif simple(name) == main_artist and not WORK.search(note or ""):
+            artists.append((not note, page))
+    # A song goes before an album of the same name, "Кино (группа)" before "Кино".
+    for found, about_track in ((tracks, True), (artists, False)):
+        if found:
+            return min(found, key=lambda f: f[0])[1], about_track
     return None
 
 
@@ -73,7 +81,8 @@ class Wikipedia:
 
     async def _search(self, lang: str, text: str) -> list[dict]:
         data = await self._get(
-            lang, generator="search", gsrsearch=text, gsrlimit=5, prop="extracts|info",
+            lang, generator="search", gsrsearch=text, gsrlimit=5, prop="extracts|info|pageprops",
+            ppprop="disambiguation",
             exintro=1, explaintext=1, exlimit=5, inprop="url",
         )
         pages = data.get("query", {}).get("pages", [])

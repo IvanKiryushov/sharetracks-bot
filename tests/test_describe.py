@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestServer
 
 from sharetracks.config import Config
 from sharetracks.describe import MAX_CHARS, Claude, DescribeError, Gemini, compose, make_describer
-from sharetracks.wikipedia import Wikipedia, track_name
+from sharetracks.wikipedia import Wikipedia, pick, track_name
 
 RESULT = {"type": "web_search_tool_result", "tool_use_id": "s", "content": []}
 
@@ -135,7 +135,7 @@ async def test_gemini_retells_the_article_about_the_track(gemini):
                     '<a href="https://en.wikipedia.org/wiki/3">Википедия</a>')
     assert sent(seen[0]) == {
         "исполнитель": "Nujabes, MINMI", "название": "Song - Remastered 2011",
-        "статья_о": "треке", "статья": "Song is a single by Nujabes. Подробности."}
+        "статья_о": "треке или одноимённом альбоме", "статья": "Song is a single by Nujabes. Подробности."}
     assert "tools" not in seen[0]
 
 
@@ -172,6 +172,18 @@ async def test_wikipedia_can_be_switched_off(gemini):
     off = Gemini(replace(describer.cfg, wikipedia=False), describer.http, describer.api)
     replies.append(answer("Факт."))
     assert await off.describe("Nujabes", "Song") == "💡 Факт.\n*AI"
+
+
+def test_namesakes_on_wikipedia():
+    album = page("Кино (альбом)", "Альбом группы Кино.")
+    band = page("Кино (группа)", "Кино — советская рок-группа.")
+    disambiguation = page("Кино", "Кино: группа, альбом.") | {"pageprops": {"disambiguation": ""}}
+    assert pick([disambiguation, album, band], "Кино", "Звезда") == (band, False)
+    assert pick([disambiguation, album], "Кино", "Звезда") is None
+    record = page("Звезда (альбом)", "Звезда — альбом группы Кино.")
+    song = page("Звезда (песня)", "Звезда — песня группы Кино.")
+    assert pick([record, band], "Кино", "Звезда") == (record, True)
+    assert pick([record, song], "Кино", "Звезда") == (song, True)
 
 
 def test_track_name_drops_version_notes():
