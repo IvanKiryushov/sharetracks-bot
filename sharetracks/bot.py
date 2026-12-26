@@ -1,6 +1,7 @@
 """Telegram commands and the Spotify login callback page."""
 import asyncio
 import logging
+import re
 import secrets
 import time
 from html import escape
@@ -15,6 +16,9 @@ from .spotify import LoginFailed, Spotify
 from .telegram import Telegram, TelegramError
 
 log = logging.getLogger(__name__)
+
+YANDEX = re.compile(r"\bmusic\.yandex\.(ru|com|by|kz|uz)/\S*")
+YANDEX_TRACK = re.compile(r"music\.yandex\.\w+/((?:album/\d+/)?track/\d+)(?!\w)")
 
 COMMANDS = {
     "link": "Подключить Spotify",
@@ -32,7 +36,7 @@ PRIVACY = """<b>Условия и данные</b>
 
 <b>Зачем:</b> чтобы присылать новые треки, отметки о лайках и одно напоминание.
 
-<b>Кто видит:</b> остальные участники бота видят ваше имя, какие треки вы добавили и какие из них у вас в любимых. Сообщения идут через Telegram. База лежит на сервере владельца бота. Данные об участниках больше никому не передаются и не продаются.
+<b>Кто видит:</b> остальные участники бота видят ваше имя, какие треки вы добавили и какие из них у вас в любимых. Ссылки на треки Яндекс Музыки, которые вы пришлёте боту, он перешлёт им с вашим именем и у себя не сохранит. Сообщения идут через Telegram. База лежит на сервере владельца бота. Данные об участниках больше никому не передаются и не продаются.
 
 <b>Сколько хранит:</b> данные о треке 14 дней. Данные Spotify удаляются сразу по команде /unlink. Уже отправленные сообщения остаются в чатах. С вопросами обращайтесь к тому, кто вас пригласил."""
 CONNECTED = "Готово, Spotify подключён. Новые треки будут приходить сюда в течение нескольких минут."
@@ -71,6 +75,8 @@ class Commands:
             return
         if "state=" in text:
             await self.pasted_address(tg_id, text)
+        elif link := YANDEX.search(text):
+            await self.share_yandex(person, link[0])
         elif command == "/link":
             await self.send_login(tg_id)
         elif command == "/invite":
@@ -86,7 +92,27 @@ class Commands:
         elif command == "/status":
             await self.status(tg_id)
         else:
-            await self.tg.send(tg_id, "Команды: " + ", ".join(f"/{c}" for c in COMMANDS))
+            await self.tg.send(
+                tg_id,
+                "Команды: " + ", ".join(f"/{c}" for c in COMMANDS)
+                + "\n\nПришлите ссылку на трек из Яндекс Музыки, и я покажу его всем участникам.",
+            )
+
+    async def share_yandex(self, person, link: str) -> None:
+        """Pass a track link on to everyone. Telegram's own preview shows title, artist and cover."""
+        track = YANDEX_TRACK.match(link)
+        if not track:
+            await self.tg.send(
+                person["tg_id"],
+                "Это ссылка не на трек. Откройте трек в Яндекс Музыке, нажмите «Поделиться» "
+                "и пришлите ссылку на него.",
+            )
+            return
+        # Rebuilt from its ids, so tracking parameters are not passed on.
+        url = f"https://music.yandex.ru/{track[1]}"
+        text = f'🎵 <a href="{url}">Трек из Яндекс Музыки</a>\nКто прислал: {escape(person["name"])}'
+        for p in self.db.all("SELECT tg_id FROM people WHERE active = 1 ORDER BY rowid"):
+            await self.feed.say(p["tg_id"], text, url_button("Слушать в Яндекс Музыке", url), preview=url)
 
     def privacy(self) -> str:
         return PRIVACY + (PRIVACY_AI if self.cfg.descriptions else "")

@@ -41,9 +41,10 @@ class Telegram:
         return data["result"]
 
     async def send(
-        self, chat_id: int, text: str, markup: dict | None = None, photo: str | None = None
+        self, chat_id: int, text: str, markup: dict | None = None, photo: str | None = None,
+        preview: str | None = None,
     ) -> dict:
-        """Send a message. Telegram downloads the photo from its URL by itself."""
+        """Send a message. Telegram downloads the photo or the previewed page by itself."""
         extra = {"reply_markup": markup} if markup else {}
         if photo:
             return await self.call(
@@ -51,7 +52,10 @@ class Telegram:
             )
         return await self.call(
             "sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
-            link_preview_options={"is_disabled": True}, **extra,
+            link_preview_options=(
+                {"url": preview, "prefer_large_media": True} if preview else {"is_disabled": True}
+            ),
+            **extra,
         )
 
     async def edit(
