@@ -32,11 +32,13 @@ class Config:
     descriptions: bool = False
     describe_provider: str = "gemini"
     wikipedia: bool = True
+    # Without this key Gemini gets no web pages, only Wikipedia.
+    tavily_key: str = ""
     gemini_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     anthropic_key: str = ""
     describe_model: str = "claude-opus-5-6"
-    describe_per_day: int = 5
+    describe_per_day: int = 20
 
     @property
     def local_redirect(self) -> bool:
@@ -76,6 +78,7 @@ class Config:
             descriptions=descriptions,
             describe_provider=provider,
             wikipedia=os.getenv("DESCRIBE_WIKIPEDIA", "").strip().lower() != "off",
+            tavily_key=os.getenv("TAVILY_API_KEY", "").strip(),
             gemini_key=keys["GEMINI_API_KEY"],
             gemini_model=get("GEMINI_MODEL", cls.gemini_model),
             anthropic_key=keys["ANTHROPIC_API_KEY"],

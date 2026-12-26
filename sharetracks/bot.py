@@ -122,8 +122,9 @@ class Commands:
         if not self.cfg.descriptions:
             return PRIVACY
         service = AI_SERVICES[self.cfg.describe_provider]
-        if self.cfg.describe_provider == "gemini" and self.cfg.wikipedia:
-            service += " и в поиск Википедии"
+        if self.cfg.describe_provider == "gemini":
+            service += ", в поиск Википедии" if self.cfg.wikipedia else ""
+            service += ", в поисковый сервис Tavily" if self.cfg.tavily_key else ""
         return PRIVACY + PRIVACY_AI.format(service=service)
 
     def invite_code(self) -> str:

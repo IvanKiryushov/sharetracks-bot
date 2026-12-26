@@ -252,10 +252,10 @@ async def test_description_failure_does_not_delay_the_card(env):
 async def test_daily_description_limit(env):
     await both(env)
     env.feed.describer = FakeDescriber()
-    env.add(*(entry(n, "bob_sp") for n in range(2, 12)))
+    env.add(*(entry(n, "bob_sp") for n in range(2, 27)))
     await env.feed.tick()
     await env.feed.tick()
-    assert len(env.feed.describer.asked) == 5 and len(env.to(ANN)) == 10
+    assert len(env.feed.describer.asked) == 20 and len(env.to(ANN)) == 25
 
 
 async def test_unusable_cover_falls_back_to_text(env):

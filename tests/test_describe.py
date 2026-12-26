@@ -8,6 +8,7 @@ from aiohttp.test_utils import TestServer
 
 from sharetracks.config import Config
 from sharetracks.describe import MAX_CHARS, Claude, DescribeError, Gemini, compose, make_describer
+from sharetracks.websearch import WebSearch
 from sharetracks.wikipedia import Wikipedia, pick, track_name
 
 RESULT = {"type": "web_search_tool_result", "tool_use_id": "s", "content": []}
@@ -86,7 +87,8 @@ def page(title, extract, n=1):
             "fullurl": f"https://en.wikipedia.org/wiki/{n}"}
 
 
-def answer(value, reason="STOP"):
+def answer(value, *used, reason="STOP"):
+    value = json.dumps({"text": value, "sources": used})
     return {"candidates": [{"finishReason": reason, "content": {"parts": [
         {"text": "мысли", "thought": True}, {"text": value}]}}], "usageMetadata": {"promptTokenCount": 1}}
 
@@ -114,64 +116,72 @@ async def gemini():
     app = web.Application()
     app.router.add_post("/v1beta/models/{call}", generate)
     app.router.add_get("/{lang}/api.php", search)
+
+    async def tavily(r):
+        assert r.headers["Authorization"] == "Bearer TV"
+        found = wiki.get("web", [])
+        wiki["query"] = (await r.json())["query"]
+        return web.Response(status=432) if found == "down" else web.json_response({"results": found})
+
+    app.router.add_post("/search", tavily)
     async with TestServer(app) as server, aiohttp.ClientSession() as http:
         url = str(server.make_url("")).rstrip("/")
-        cfg = Config("1:x", "cid", "PL", descriptions=True, gemini_key="KEY")
-        yield Gemini(cfg, http, url, Wikipedia(http, url + "/{lang}/api.php")), seen, replies, wiki
+        cfg = Config("1:x", "cid", "PL", descriptions=True, gemini_key="KEY", tavily_key="TV")
+        yield Gemini(cfg, http, url, Wikipedia(http, url + "/{lang}/api.php"), WebSearch(http, "TV", url)), seen, replies, wiki
 
 
 def sent(body):
     return json.loads(body["contents"][0]["parts"][0]["text"])
 
 
-async def test_gemini_retells_the_article_about_the_track(gemini):
+def found(url, text="Текст"):
+    return {"title": "Страница", "url": url, "content": text, "score": 0.9}
+
+
+async def test_gemini_reads_wikipedia_and_the_web(gemini):
     describer, seen, replies, wiki = gemini
     wiki["ru"] = [page("Nujabes", "Nujabes — японский продюсер.", 1)]
     wiki["en"] = [page("Song (album)", "Song is an album by Other.", 2),
                   page("Song (Nujabes song)", "Song is a single by Nujabes.", 3)]
-    replies.append(answer("Факт <1>."))
+    wiki["web"] = [found("https://www.a.org/1"), found("http://plain.org"), found("https://b.org/2")]
+    replies.append(answer("Факт <1>.", 1, 2, 9))
     html = await describer.describe("Nujabes, MINMI", "Song - Remastered 2011")
-    assert html == ('💡 Факт &lt;1&gt;.\n*AI, '
-                    '<a href="https://en.wikipedia.org/wiki/3">Википедия</a>')
-    assert sent(seen[0]) == {
-        "исполнитель": "Nujabes, MINMI", "название": "Song - Remastered 2011",
-        "статья_о": "треке или одноимённом альбоме", "статья": "Song is a single by Nujabes. Подробности."}
-    assert "tools" not in seen[0]
+    assert html == ('💡 Факт &lt;1&gt;.\n*AI, <a href="https://en.wikipedia.org/wiki/3">Википедия</a>, '
+                    '<a href="https://www.a.org/1">a.org</a>')
+    data = sent(seen[0])
+    assert data["исполнитель"] == "Nujabes, MINMI" and set(data) == {"исполнитель", "название", "источники"}
+    assert data["источники"][0] == {
+        "номер": 1, "сайт": "Википедия", "о_чём": "трек или одноимённый альбом",
+        "текст": "Song is a single by Nujabes. Подробности."}
+    assert [s["сайт"] for s in data["источники"]] == ["Википедия", "a.org", "b.org"]
+    assert '"Song"' in wiki["query"] and "tools" not in seen[0]
 
 
-async def test_gemini_uses_the_artist_article_when_the_track_has_none(gemini):
+async def test_gemini_writes_even_when_no_source_is_available(gemini):
     describer, seen, replies, wiki = gemini
-    wiki["ru"] = [page("Nujabes", "Nujabes — японский продюсер.")]
-    replies.append(answer("Факт."))
-    assert "Википедия" in await describer.describe("Nujabes", "Song")
-    assert sent(seen[0])["статья_о"] == "исполнителе"
+    wiki["ru"] = wiki["web"] = "down"
+    replies.append(answer("Разбор стиля."))
+    assert await describer.describe("Nujabes", "Song") == "💡 Разбор стиля.\n*AI"
+    assert sent(seen[0])["источники"] == []
 
 
-async def test_gemini_writes_from_memory_and_says_so(gemini):
+async def test_wrong_gemini_answers_are_retried(gemini):
+    describer, _, replies, _ = gemini
+    broken = answer("Факт.")
+    broken["candidates"][0]["content"]["parts"][1]["text"] = "не JSON"
+    replies += [answer("Фа", reason="MAX_TOKENS"), {"promptFeedback": {}}, answer(" "), broken]
+    for _ in range(4):
+        with pytest.raises(DescribeError):
+            await describer.describe("Nujabes", "Song")
+
+
+async def test_searches_can_be_switched_off(gemini):
     describer, seen, replies, wiki = gemini
-    # Namesakes: another artist's song and a town.
-    wiki["en"] = [page("Song", "Song is a single by Other.", 1), page("Nujabes", "Nujabes is a town.", 2)]
-    replies += [answer("Факт."), answer("НЕТ ДАННЫХ"), answer("Фа", "MAX_TOKENS"), {"promptFeedback": {}}]
-    assert await describer.describe("Nujabes", "Song") == "💡 Факт.\n*AI"
-    assert sent(seen[0]) == {"исполнитель": "Nujabes", "название": "Song"}
-    for _ in range(3):
-        assert await describer.describe("Nujabes", "Song") == ""
-
-
-async def test_wikipedia_outage_is_retried_later(gemini):
-    describer, seen, _, wiki = gemini
-    wiki["ru"] = "down"
-    with pytest.raises(DescribeError):
-        await describer.describe("Nujabes", "Song")
-    assert not seen
-
-
-async def test_wikipedia_can_be_switched_off(gemini):
-    describer, seen, replies, wiki = gemini
-    wiki["ru"] = "down"
-    off = Gemini(replace(describer.cfg, wikipedia=False), describer.http, describer.api)
+    wiki["ru"], wiki["web"] = [page("Nujabes", "Nujabes — японский продюсер.")], [found("https://a.org")]
+    off = Gemini(replace(describer.cfg, wikipedia=False, tavily_key=""), describer.http, describer.api)
     replies.append(answer("Факт."))
     assert await off.describe("Nujabes", "Song") == "💡 Факт.\n*AI"
+    assert sent(seen[0])["источники"] == [] and "query" not in wiki
 
 
 def test_namesakes_on_wikipedia():
