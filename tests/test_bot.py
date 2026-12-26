@@ -10,6 +10,7 @@ from aiohttp.test_utils import TestServer
 from sharetracks.bot import Commands, build_web
 from sharetracks.config import Config, playlist_id
 from sharetracks.db import DB
+from sharetracks.describe import DescribeError
 from sharetracks.feed import Feed
 from sharetracks.spotify import Spotify
 from sharetracks.telegram import Telegram, TelegramError
@@ -224,6 +225,39 @@ async def test_cover_card_is_edited_by_caption(env):
     assert {e["method"] for e in env.edits} == {"editMessageCaption"}
 
 
+class FakeDescriber:
+    def __init__(self, *answers):
+        self.answers, self.asked = list(answers), []
+
+    async def describe(self, artist, title):
+        self.asked.append((artist, title))
+        answer = self.answers.pop(0) if self.answers else ""
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+async def test_description_failure_does_not_delay_the_card(env):
+    await both(env)
+    env.feed.describer = FakeDescriber(DescribeError("busy"), "💡 Факт")
+    env.add(entry(2, "bob_sp"))
+    await env.feed.tick()
+    assert len(env.sent) == 2 and "💡" not in env.to(ANN)[0]
+    await env.feed.tick()
+    await env.feed.tick()
+    assert len(env.edits) == 2 and "💡 Факт" in env.edits[0]["text"]
+    assert env.feed.describer.asked == [("A & B", "Song <2>")] * 2
+
+
+async def test_daily_description_limit(env):
+    await both(env)
+    env.feed.describer = FakeDescriber()
+    env.add(*(entry(n, "bob_sp") for n in range(2, 12)))
+    await env.feed.tick()
+    await env.feed.tick()
+    assert len(env.feed.describer.asked) == 5 and len(env.to(ANN)) == 10
+
+
 async def test_unusable_cover_falls_back_to_text(env):
     await both(env)
     env.bad_cover = True
@@ -238,7 +272,8 @@ async def test_unusable_cover_falls_back_to_text(env):
 def test_old_database_is_upgraded(tmp_path):
     path = str(tmp_path / "a.db")
     db = DB(path)
-    db.conn.executescript("ALTER TABLE tracks DROP COLUMN cover; ALTER TABLE cards DROP COLUMN photo;")
+    db.conn.executescript("ALTER TABLE tracks DROP COLUMN cover; ALTER TABLE tracks DROP COLUMN description; "
+                            "ALTER TABLE tracks DROP COLUMN describe_tries; ALTER TABLE cards DROP COLUMN photo;")
     db.run("INSERT INTO people (tg_id, name) VALUES (1, 'Ann')")
     db.run("INSERT INTO tracks VALUES ('k', 'u', 't', 'a', NULL, NULL, 1)")
     db.run("INSERT INTO cards (track_key, tg_id, message_id) VALUES ('k', 1, 5)")
@@ -246,6 +281,7 @@ def test_old_database_is_upgraded(tmp_path):
     upgraded = DB(path)
     assert upgraded.one("SELECT photo FROM cards")["photo"] == 0
     assert upgraded.one("SELECT cover FROM tracks")["cover"] is None
+    assert upgraded.one("SELECT description FROM tracks")["description"] is None
 
 
 async def test_reminder_once_and_never_to_the_adder(env):

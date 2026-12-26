@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS tracks (
     url TEXT,
     added_by TEXT,
     seen_at REAL NOT NULL,
-    cover TEXT
+    cover TEXT,
+    -- NULL: not written yet. Empty: nothing reliable was found.
+    description TEXT,
+    describe_tries INTEGER NOT NULL DEFAULT 0
 );
 -- One card per track and person. message_id is NULL until it is delivered.
 CREATE TABLE IF NOT EXISTS cards (
@@ -54,8 +57,10 @@ class DB:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        # Databases created before covers were added.
+        # Databases created by earlier versions.
         self._add_column("tracks", "cover", "TEXT")
+        self._add_column("tracks", "description", "TEXT")
+        self._add_column("tracks", "describe_tries", "INTEGER NOT NULL DEFAULT 0")
         self._add_column("cards", "photo", "INTEGER NOT NULL DEFAULT 0")
 
     def _add_column(self, table: str, column: str, kind: str) -> None:

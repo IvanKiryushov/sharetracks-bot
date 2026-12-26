@@ -9,6 +9,7 @@ import aiohttp
 
 from .config import Config
 from .db import DB
+from .describe import DescribeError, Describer
 from .spotify import LoginExpired, Paused, Spotify, SpotifyError
 from .telegram import Telegram, TelegramError
 
@@ -28,7 +29,9 @@ def cover_url(item: dict) -> str | None:
 
 
 class Feed:
-    def __init__(self, cfg: Config, db: DB, tg: Telegram, spotify: Spotify):
+    def __init__(self, cfg: Config, db: DB, tg: Telegram, spotify: Spotify,
+                 describer: Describer | None = None):
+        self.describer = describer
         self.cfg, self.db, self.tg, self.spotify = cfg, db, tg, spotify
         self.last_ok: float | None = None
         self.problem: str | None = None
@@ -54,6 +57,7 @@ class Feed:
             except NETWORK_ERRORS as e:
                 self.problem = "нет связи со Spotify"
                 log.warning("%s: %r", self.problem, e)
+            await self.describe_tracks()
             await self.send_cards()
             await self.refresh_cards()
             await self.remind(checked)
@@ -153,6 +157,33 @@ class Feed:
         self.db.run("DELETE FROM cards WHERE track_key IN (SELECT key FROM tracks WHERE seen_at <= ?)", old)
         self.db.run("DELETE FROM tracks WHERE seen_at <= ?", old)
 
+    async def describe_tracks(self) -> None:
+        """Write descriptions for today's new tracks. A failure never holds a card back."""
+        if not self.describer:
+            return
+        for t in self.db.all(
+            "SELECT * FROM tracks WHERE description IS NULL AND describe_tries < 3 "
+            "AND seen_at > ? AND uri LIKE 'spotify:track:%' ORDER BY rowid",
+            time.time() - 86400,
+        ):
+            # The daily limit counts attempts, because a failed one may cost money too.
+            day, _, used = (self.db.get_meta("described") or "").partition(" ")
+            today = time.strftime("%Y-%m-%d", time.gmtime())
+            count = int(used) if day == today else 0
+            if count >= self.cfg.describe_per_day:
+                return
+            self.db.set_meta("described", f"{today} {count + 1}")
+            self.db.run("UPDATE tracks SET describe_tries = describe_tries + 1 WHERE key = ?", t["key"])
+            try:
+                text = await self.describer.describe(t["artists"], t["title"])
+            except (DescribeError, *NETWORK_ERRORS) as e:
+                log.warning("Описание не получено: %r", e)
+                return
+            except Exception:
+                log.exception("Описание не получено")
+                return
+            self.db.run("UPDATE tracks SET description = ? WHERE key = ?", text, t["key"])
+
     # --- Telegram side -------------------------------------------------------
 
     def render(self, track_key: str) -> str:
@@ -163,6 +194,8 @@ class Feed:
         if t["artists"]:
             title += f" — {escape(t['artists'])}"
         lines = [f"🎵 {title}", f"Кто добавил: {escape(who)}"]
+        if t["description"]:
+            lines += ["", t["description"], ""]
         if not t["uri"].startswith("spotify:local:"):
             for p in self.db.all(
                 "SELECT p.*, c.liked FROM cards c JOIN people p ON p.tg_id = c.tg_id "

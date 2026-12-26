@@ -27,6 +27,11 @@ class Config:
     remind_after_hours: float = 48
     # Likes are checked for this long after a track is posted.
     watch_days: int = 14
+    # Track descriptions use the paid Claude API, so they are off by default.
+    descriptions: bool = False
+    anthropic_key: str = ""
+    describe_model: str = "claude-opus-5-6"
+    describe_per_day: int = 5
 
     @property
     def local_redirect(self) -> bool:
@@ -42,6 +47,11 @@ class Config:
         if missing:
             raise SystemExit("Заполните в файле .env: " + ", ".join(missing))
 
+        descriptions = os.getenv("DESCRIPTIONS", "").strip().lower() == "on"
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        if descriptions and not anthropic_key:
+            raise SystemExit("Для DESCRIPTIONS=on заполните ANTHROPIC_API_KEY в файле .env")
+
         def get(name: str, default):
             return type(default)(os.getenv(name) or default)
 
@@ -55,4 +65,8 @@ class Config:
             db_path=get("DB_PATH", cls.db_path),
             poll_seconds=max(60, get("POLL_SECONDS", cls.poll_seconds)),
             remind_after_hours=float(get("REMIND_AFTER_HOURS", cls.remind_after_hours)),
+            descriptions=descriptions,
+            anthropic_key=anthropic_key,
+            describe_model=get("DESCRIBE_MODEL", cls.describe_model),
+            describe_per_day=get("DESCRIBE_PER_DAY", cls.describe_per_day),
         )

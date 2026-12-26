@@ -32,10 +32,15 @@ PRIVACY = """<b>Условия и данные</b>
 
 <b>Зачем:</b> чтобы присылать новые треки, отметки о лайках и одно напоминание.
 
-<b>Кто видит:</b> остальные участники бота видят ваше имя, какие треки вы добавили и какие из них у вас в любимых. Сообщения идут через Telegram. База лежит на сервере владельца бота. Больше данные никому не передаются и не продаются.
+<b>Кто видит:</b> остальные участники бота видят ваше имя, какие треки вы добавили и какие из них у вас в любимых. Сообщения идут через Telegram. База лежит на сервере владельца бота. Данные об участниках больше никому не передаются и не продаются.
 
 <b>Сколько хранит:</b> данные о треке 14 дней. Данные Spotify удаляются сразу по команде /unlink. Уже отправленные сообщения остаются в чатах. С вопросами обращайтесь к тому, кто вас пригласил."""
 CONNECTED = "Готово, Spotify подключён. Новые треки будут приходить сюда в течение нескольких минут."
+
+
+PRIVACY_AI = """
+
+<b>Описания треков:</b> исполнитель и название нового трека передаются ИИ-сервису Claude компании Anthropic, он ищет факты в интернете. Данные об участниках, лайках и плейлисте туда не попадают. ИИ может ошибаться."""
 
 
 class Commands:
@@ -75,13 +80,16 @@ class Commands:
                 f"раздел User Management.\n{self.invite_link()}",
             )
         elif command == "/privacy":
-            await self.tg.send(tg_id, PRIVACY)
+            await self.tg.send(tg_id, self.privacy())
         elif command == "/unlink":
             await self.unlink(tg_id)
         elif command == "/status":
             await self.status(tg_id)
         else:
             await self.tg.send(tg_id, "Команды: " + ", ".join(f"/{c}" for c in COMMANDS))
+
+    def privacy(self) -> str:
+        return PRIVACY + (PRIVACY_AI if self.cfg.descriptions else "")
 
     def invite_code(self) -> str:
         code = self.db.get_meta("invite")
@@ -112,7 +120,7 @@ class Commands:
             await self.send_login(tg_id)
 
     async def send_login(self, tg_id: int) -> None:
-        await self.tg.send(tg_id, PRIVACY)
+        await self.tg.send(tg_id, self.privacy())
         text = (
             "Подключите Spotify, чтобы бот видел, какие треки из общего плейлиста у вас "
             "в любимых. Эту отметку увидят остальные участники. Менять что-либо в вашем "
