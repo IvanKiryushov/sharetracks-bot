@@ -110,6 +110,7 @@ async def gemini():
         return web.json_response(replies.pop(0))
 
     async def search(r):
+        assert "(https://example.org)" in r.headers["User-Agent"]
         pages = wiki.get(r.match_info["lang"], [])
         if wiki.pop("busy", None):
             return web.Response(status=429, headers={"Retry-After": "0"})
@@ -134,7 +135,7 @@ async def gemini():
     async with TestServer(app) as server, aiohttp.ClientSession() as http:
         url = str(server.make_url("")).rstrip("/")
         cfg = Config("1:x", "cid", "PL", descriptions=True, gemini_key="KEY", tavily_key="TV")
-        yield Gemini(cfg, http, url, Wikipedia(http, url + "/{lang}/api.php"), WebSearch(http, "TV", url)), seen, replies, wiki
+        yield Gemini(cfg, http, url, Wikipedia(http, url + "/{lang}/api.php", contact="https://example.org"), WebSearch(http, "TV", url)), seen, replies, wiki
 
 
 def sent(body):

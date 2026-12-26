@@ -9,7 +9,6 @@ import aiohttp
 log = logging.getLogger(__name__)
 
 API = "https://{lang}.wikipedia.org/w/api.php"
-HEADERS = {"User-Agent": "ShareTracksBot/1.0 (private Telegram bot, a few requests a day)"}
 MAX_ARTICLE = 12000
 MAX_WAIT = 60
 # Words that show an article is about music and not about a namesake.
@@ -62,8 +61,10 @@ def pick(pages: list[dict], artist: str, title: str) -> tuple[dict, bool] | None
 
 
 class Wikipedia:
-    def __init__(self, http: aiohttp.ClientSession, api: str = API):
+    def __init__(self, http: aiohttp.ClientSession, api: str = API, contact: str = ""):
         self.http, self.api = http, api
+        # Wikipedia allows far more requests to bots that say how to reach their owner.
+        self.headers = {"User-Agent": f"ShareTracksBot/1.0 ({contact or 'private Telegram bot'}) aiohttp"}
 
     async def find(self, artists: str, title: str) -> Article | None:
         """The article about the track in Russian or English, else the one about the artist."""
@@ -98,11 +99,13 @@ class Wikipedia:
     async def _get(self, lang: str, **params) -> dict:
         params |= {"action": "query", "format": "json", "formatversion": 2}
         for last_try in (False, True):
-            async with self.http.get(self.api.format(lang=lang), params=params, headers=HEADERS) as resp:
+            async with self.http.get(self.api.format(lang=lang), params=params, headers=self.headers) as resp:
                 after = resp.headers.get("Retry-After", "")
                 wait = int(after) if after.isdigit() else 15
                 # Wikipedia limits bursts and says how long to wait, usually less than a minute.
                 if last_try or resp.status != 429 or wait > MAX_WAIT:
+                    if resp.status == 429:
+                        log.info("Википедия просит подождать %s с", after or "неизвестно сколько")
                     resp.raise_for_status()
                     return await resp.json()
             await asyncio.sleep(wait + 1)

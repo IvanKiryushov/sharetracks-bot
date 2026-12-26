@@ -32,6 +32,7 @@ class Config:
     descriptions: bool = False
     describe_provider: str = "gemini"
     wikipedia: bool = True
+    wikipedia_contact: str = ""
     # Without this key Gemini gets no web pages, only Wikipedia.
     tavily_key: str = ""
     gemini_key: str = ""
@@ -78,6 +79,7 @@ class Config:
             descriptions=descriptions,
             describe_provider=provider,
             wikipedia=os.getenv("DESCRIBE_WIKIPEDIA", "").strip().lower() != "off",
+            wikipedia_contact=os.getenv("WIKIPEDIA_CONTACT", "").strip(),
             tavily_key=os.getenv("TAVILY_API_KEY", "").strip(),
             gemini_key=keys["GEMINI_API_KEY"],
             gemini_model=get("GEMINI_MODEL", cls.gemini_model),

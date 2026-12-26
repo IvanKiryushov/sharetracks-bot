@@ -115,7 +115,7 @@ class Gemini(Describer):
 
     def __init__(self, cfg, http, api=None, wikipedia=None, web=None):
         super().__init__(cfg, http, api)
-        self.wikipedia = (wikipedia or Wikipedia(http)) if cfg.wikipedia else None
+        self.wikipedia = (wikipedia or Wikipedia(http, contact=cfg.wikipedia_contact)) if cfg.wikipedia else None
         self.web = (web or WebSearch(http, cfg.tavily_key)) if cfg.tavily_key else None
 
     async def _sources(self, artist: str, title: str) -> tuple[list[tuple[str, str, dict]], bool]:
